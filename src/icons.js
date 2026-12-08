@@ -46,6 +46,8 @@ const P = {
   clamp: '<path d="M5 3v18M5 4h12v4M5 20h12v-4M17 8v8"/>',
   square: '<path d="M4 20V4l16 16z"/><path d="M8 16h3M8 12h1"/>',
   tape: '<rect x="2" y="6" width="14" height="14" rx="3"/><circle cx="9" cy="13" r="2.6"/><path d="M16 18h6"/>',
+  camera: '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3.5"/>',
+  wand: '<path d="m15 4 5 5M4 20 16.5 7.5"/><path d="M19 2v3M17.5 3.5h3M6 3v2M5 4h2M20 14v2M19 15h2"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
 };
 export const I = (n, s = 20, sw = 1.9) => `<svg class="ic" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round">${P[n] || P.info}</svg>`;

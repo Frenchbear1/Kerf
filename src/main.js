@@ -2,7 +2,7 @@ import { $, $$, uid, deep, esc, units, fmt, fmtIn, fmtLen, frac, parseLen, toast
 import { NOMINAL, SHEETS, LENGTHS, MATERIALS, TOOLS, GARAGE_KIT, OBJECTS, KEY_TYPES, HEAD_COLORS, FEAT, FACE_NAMES, objDims, objInsert, profileName, stockLabel, newTool, newStock, newPart, newProject, defaultState, nominalOf } from './data.js';
 import { G, setInset, initScene, sync, fit, setView, focusPart, highlight, clearHighlight, clearMeasure, localToWorld, instances, faceInfo, exportSTL, exportOBJ, worldBox } from './geo.js';
 import { cutPlan, autoSteps, mapAISteps, partSVG, boardSVG, screwTotals } from './plan.js';
-import { buildPrompt, extractJSON, projectFromAI } from './ai.js';
+import { buildPrompt, buildEditPrompt, diffProjects, extractJSON, projectFromAI, toolScanPrompt, lumberScanPrompt, toolsFromAI, lumberFromAI } from './ai.js';
 import { I } from './icons.js';
 
 const KEY = 'kerf.lumberlab.v1';
@@ -40,9 +40,12 @@ function makeObj(type, opt = {}) {
 }
 function fillSlots(proj, p, fi, type) {
   const f = p.features[fi]; if (!f || f.type !== 'slot' || f.face !== 'top') return 0;
-  const tag = p.id + ':' + fi; proj.objects = proj.objects.filter(o => o.slotOf !== tag);
+  const tag = p.id + ':' + fi; const prev = proj.objects.filter(o => o.slotOf === tag); proj.objects = proj.objects.filter(o => o.slotOf !== tag);
+  const keep = type === 'keep'; if (keep) type = !prev.length || new Set(prev.map(o => o.type)).size > 1 ? 'random' : prev[0].type;
   const d = Math.min(f.depth, p.t); let n = 0;
   instances(f).forEach(({ a, o }, i) => {
+    const old = keep ? prev[i] : null;
+    if (old) { const w = localToWorld(p, [a + f.width / 2, p.t - d, o + f.span / 2]); proj.objects.push({ ...old, pos: [w.x, w.y, w.z], rot: [...p.rot] }); n++; return; }
     const t = type === 'random' ? KEY_TYPES[Math.floor(Math.random() * (KEY_TYPES.length))] : type;
     const ob = makeObj(t, { random: type === 'random', slotOf: tag });
     const w = localToWorld(p, [a + f.width / 2, p.t - d, o + f.span / 2]); ob.pos = [w.x, w.y, w.z]; ob.rot = [...p.rot];
@@ -182,7 +185,7 @@ function renderPanel() {
   $('#stitle').textContent = titles[t] || ''; $('#sacts').innerHTML = '';
   main.body.innerHTML = t === 'stock' ? vStock() : t === 'tools' ? vTools() : t === 'design' ? vDesign() : t === 'build' ? vBuild() : vAI();
   main.body.scrollTop = sc;
-  if (t === 'ai') { const ta = $('#aitext'); if (ta) ta.addEventListener('input', () => { S.aiDraft = ta.value; save(); }); const rp = $('#aireply'); if (rp) rp.addEventListener('input', () => { ui.aiReply = rp.value; }); }
+  if (t === 'ai') { const ta = $('#aitext'); if (ta) ta.addEventListener('input', () => { if (editing()) S.aiEdit = ta.value; else S.aiDraft = ta.value; save(); }); const rp = $('#aireply'); if (rp) rp.addEventListener('input', () => { ui.aiReply = rp.value; }); }
 }
 const matOpts = () => Object.entries(MATERIALS).map(([k, m]) => [k, m.n]);
 function profileValue(s) { if (s.kind === 'sheet') { const i = SHEETS.findIndex(x => Math.abs(x[1] - s.t) < .01); return i >= 0 ? 'sh:' + i : 'custom'; } const n = nominalOf(s.t, s.w); return n ? 'n:' + n : 'custom'; }
@@ -198,7 +201,7 @@ function vStock() {
       <div class="g2">${fSel('Wood', `stock:${s.id}:mat`, s.mat, matOpts())}${fText('Label', `stock:${s.id}:name`, s.name, 'e.g. Scrap pile')}</div>
       <div class="btns"><button class="btn sm" data-act="dupStock" data-id="${s.id}">${I('copy', 16)} Duplicate</button><button class="btn sm danger" data-act="delStock" data-id="${s.id}">${I('trash', 16)} Remove</button></div></div>` : ''}</div>`;
   }).join('');
-  return `<p class="hint">Everything you have to work with. Sizes are actual (a 2x4 is ${fmt(1.5)} × ${fmt(3.5)}). Add scraps as separate entries — the planner uses them first.</p>
+  return `<button class="btn wide" data-act="scanLumber">${I('camera', 18)} Scan my lumber from photos</button><p class="hint">Everything you have to work with. Sizes are actual (a 2x4 is ${fmt(1.5)} × ${fmt(3.5)}). Add scraps as separate entries — the planner uses them first.</p>
   ${cards || `<div class="empty">No lumber yet.</div>`}
   <button class="btn pri wide" data-act="addStock">${I('plus', 18)} Add lumber</button>
   ${plan.buy.length ? `<div class="warn"><b>This project needs more wood:</b><br>${plan.buy.map(([k, n]) => `${n} × ${esc(k)}`).join('<br>')}</div>` : (P().parts.length ? `<div class="okb">“${esc(P().name)}” fits in what you have — ${plan.boards.length} board${plan.boards.length === 1 ? '' : 's'}, about ${plan.wastePct}% waste.</div>` : '')}`;
@@ -217,7 +220,7 @@ function vTools() {
       ${d.p.filter(x => x[2] === 'bool').map(([k, l]) => fBool(l, `tool:${t.id}:p.${k}`, t.p[k])).join('')}
       <div class="btns"><button class="btn sm danger" data-act="delTool" data-id="${t.id}">${I('trash', 16)} Remove</button></div></div>` : ''}</div>`;
   }).join('');
-  return `<p class="hint">Every step is planned for these tools — blade kerf, capacities and bit sizes change how cuts are made. Tap a tool to match yours.</p>
+  return `<button class="btn wide" data-act="scanTools">${I('camera', 18)} Scan my tools from photos</button><p class="hint">Every step is planned for these tools — blade kerf, capacities and bit sizes change how cuts are made. Tap a tool to match yours.</p>
   ${cards || `<div class="empty">No tools yet.<br><button class="btn sm" style="margin-top:10px" data-act="garageKit">Add a typical garage kit</button></div>`}
   <button class="btn pri wide" data-act="addTool">${I('plus', 18)} Add tool</button>`;
 }
@@ -323,22 +326,25 @@ function vBuild() {
 }
 const doneKey = (s, i) => `${P().stepSrc || 'auto'}:${i}:${s.title}`;
 const IDEAS = ['Key holder that stands 8 car keys upright in slots, cut from one 2x4', 'Wall shelf 24" wide with a hidden French cleat', 'Workbench 48" × 24" × 36" tall from 2x4s and a plywood top', 'Desk caddy with a phone slot, key slots and a wallet tray', 'Raised garden bed 4\' × 2\' from 2x6s', 'Picture frame for an 8×10 photo with 45° miters', 'Two-tier shoe rack for 8 pairs', 'Plant stand with 3 staggered levels'];
+const TWEAKS = ['Make it 2" longer', 'Add one more slot', 'Space the slots wider for big key fobs', 'Make the slots 1/4" deeper', 'Add 2 holes to hang it on a wall', 'Use pocket screws instead of face screws', 'Make it fit on my scrap 2x4', 'Add a back rail screwed on behind it'];
+const editing = () => S.aiMode === 'edit' && P().parts.length > 0;
+const promptNow = () => editing() ? buildEditPrompt(S, P(), S.aiEdit, S.aiInc) : buildPrompt(S, P(), S.aiDraft, S.aiInc);
 function vAI() {
-  const inc = S.aiInc;
-  const prompt = ui.aiPrev ? buildPrompt(S, P(), S.aiDraft, inc) : '';
-  return `<p class="hint">Describe anything. Kerf packs your lumber, tools and design into a prompt, the AI sends back a design file, and you paste it here to see it in 3D with tool-by-tool steps.</p>
-  <textarea class="ta" id="aitext" placeholder="e.g. A key holder that fits 8 car keys standing up, made from my 2x4 scrap, wall-mounted with 2 screws…">${esc(S.aiDraft)}</textarea>
-  <div class="hs">${IDEAS.map((t, i) => `<button class="chip" data-act="idea" data-i="${i}">${esc(t.split(' ').slice(0, 4).join(' '))}…</button>`).join('')}</div>
+  const inc = S.aiInc, ed = editing(), has = P().parts.length > 0;
+  return `<div class="seg" style="margin-bottom:10px"><button class="${ed ? '' : 'on'}" data-act="aiMode" data-v="new">New design</button><button class="${ed ? 'on' : ''}" data-act="aiMode" data-v="edit" ${has ? '' : 'disabled style="opacity:.4"'}>Edit this build</button></div>
+  <p class="hint">${ed ? `Tell it what to change on “${esc(P().name)}”. Only that changes — you'll see every difference before it's applied.` : 'Describe anything. Kerf packs your lumber, tools and design into the request, and the design comes back in 3D with tool-by-tool steps.'}</p>
+  <textarea class="ta" id="aitext" style="min-height:${ed ? 90 : 120}px" placeholder="${ed ? 'e.g. make it 14&quot; long and add one more slot' : 'e.g. A key holder that fits 8 car keys standing up, made from my 2x4 scrap, wall-mounted with 2 screws…'}">${esc(ed ? S.aiEdit : S.aiDraft)}</textarea>
+  <div class="hs">${(ed ? TWEAKS : IDEAS).map((t, i) => `<button class="chip" data-act="idea" data-i="${i}">${esc(ed ? t : t.split(' ').slice(0, 4).join(' ') + '…')}</button>`).join('')}</div>
   <div class="sech" style="margin-top:6px"><h3>Include</h3></div>
-  <div class="chips">${[['stock', 'Lumber'], ['tools', 'Tools'], ['design', 'Current design'], ['objects', 'Objects list']].map(([k, l]) => `<button class="chip ${inc[k] ? 'on' : ''}" data-act="aiInc" data-k="${k}">${inc[k] ? I('check', 14) : ''}${l}</button>`).join('')}</div>
-  ${ui.sample ? `<button class="btn pri wide" style="height:52px;font-size:16px" data-act="aiAsk">${ui.aiBusy ? `${I('close', 18)} Stop` : `${I('ai', 19)} Design it with Claude`}</button>${ui.aiBusy ? `<div class="okb" id="aistat">Claude is thinking…</div>` : ''}<p class="hint" style="text-align:center;margin:0 0 4px">or send it to any AI yourself</p>` : ''}
+  <div class="chips">${[['stock', 'Lumber'], ['tools', 'Tools'], ...(ed ? [] : [['design', 'Current design']]), ['objects', 'Objects list']].map(([k, l]) => `<button class="chip ${inc[k] ? 'on' : ''}" data-act="aiInc" data-k="${k}">${inc[k] ? I('check', 14) : ''}${l}</button>`).join('')}</div>
+  ${ui.sample ? `<button class="btn pri wide" style="height:52px;font-size:16px" data-act="aiAsk">${ui.aiBusy ? `${I('close', 18)} Stop` : `${I(ed ? 'wand' : 'ai', 19)} ${ed ? 'Make the change with Claude' : 'Design it with Claude'}`}</button>${ui.aiBusy ? `<div class="okb" id="aistat">Claude is thinking… (can take up to a minute)</div>` : ''}<p class="hint" style="text-align:center;margin:0 0 4px">or send it to any AI yourself</p>` : ''}
   <button class="btn ${ui.sample ? '' : 'pri'} wide" data-act="aiCopy">${I('copy', 18)} Copy prompt</button>
   <div class="g2"><a class="btn" style="text-decoration:none" target="_blank" rel="noopener" href="https://claude.ai/new" data-act="aiOpen" data-t="claude">${I('link', 16)} Claude</a><a class="btn" style="text-decoration:none" target="_blank" rel="noopener" href="https://chatgpt.com/" data-act="aiOpen" data-t="chatgpt">${I('link', 16)} ChatGPT</a></div>
   <button class="btn sm ghost" style="margin-top:6px" data-act="aiPrev">${ui.aiPrev ? 'Hide' : 'Preview'} prompt</button>
-  ${ui.aiPrev ? `<pre class="prev">${esc(prompt)}</pre>` : ''}
+  ${ui.aiPrev ? `<pre class="prev">${esc(promptNow())}</pre>` : ''}
   <div class="sech" style="margin-top:18px"><h3>Paste the AI's reply</h3></div>
   <textarea class="ta" id="aireply" style="min-height:96px;font-size:13px" placeholder="Paste the whole reply (or just the \`\`\`json block)">${esc(ui.aiReply)}</textarea>
-  <div class="btns"><button class="btn sm pri" data-act="aiImport" data-m="new">Import as new project</button><button class="btn sm" data-act="aiImport" data-m="replace">Replace current</button></div>`;
+  <div class="btns">${ed ? `<button class="btn sm pri" data-act="aiImport" data-m="edit">${I('check', 15)} Review & apply</button>` : `<button class="btn sm pri" data-act="aiImport" data-m="new">Import as new project</button><button class="btn sm" data-act="aiImport" data-m="replace">Replace current</button>`}</div>`;
 }
 
 /* ================= pickers ================= */
@@ -513,33 +519,24 @@ const A = {
   show3d: () => { const s = getSteps()[ui.player.i]; const p = P().parts.find(x => x.id === s.partId); closePlayer(); if (main.isOpen && !isDesk()) closeMain(); if (p) { ui.sel = { kind: 'part', id: p.id }; refresh({ panel: false }); focusPart(p); highlight(p, s.feat ?? -1); } const b = $('#backstep'); b.innerHTML = `${I('left', 16)} Back to step ${ui.player.i + 1}`; b.style.display = 'flex'; },
   backstep: () => { $('#backstep').style.display = 'none'; openPlayer(ui.player?.i || 0); },
   // AI
-  idea: el => { S.aiDraft = IDEAS[+el.dataset.i]; save(); renderPanel(); },
+  idea: el => { if (editing()) S.aiEdit = TWEAKS[+el.dataset.i]; else S.aiDraft = IDEAS[+el.dataset.i]; save(); renderPanel(); },
+  aiMode: el => { S.aiMode = el.dataset.v; save(); renderPanel(); },
   aiInc: el => { S.aiInc[el.dataset.k] = S.aiInc[el.dataset.k] ? 0 : 1; save(); renderPanel(); },
   aiPrev: () => { ui.aiPrev = !ui.aiPrev; renderPanel(); },
-  aiCopy: async () => { const t = buildPrompt(S, P(), S.aiDraft, S.aiInc); toast(await copyText(t) ? 'Prompt copied — paste it into any AI chat' : 'Copy failed — use Preview and copy by hand'); },
-  aiOpen: el => { const t = buildPrompt(S, P(), S.aiDraft, S.aiInc); copyText(t); const url = el.dataset.t === 'claude' ? 'https://claude.ai/new?q=' : 'https://chatgpt.com/?q='; const full = url + encodeURIComponent(t); el.href = full.length < 14000 ? full : url.split('?')[0]; toast(full.length < 14000 ? 'Opening with your prompt' : 'Prompt copied — paste it in'); },
+  aiCopy: async () => { toast(await copyText(promptNow()) ? 'Prompt copied — paste it into any AI chat' : 'Copy failed — use Preview and copy by hand'); },
+  aiOpen: el => { const t = promptNow(); copyText(t); const url = el.dataset.t === 'claude' ? 'https://claude.ai/new?q=' : 'https://chatgpt.com/?q='; const full = url + encodeURIComponent(t); el.href = full.length < 14000 ? full : url.split('?')[0]; toast(full.length < 14000 ? 'Opening with your prompt' : 'Prompt copied — paste it in'); },
   aiAsk: async () => {
     if (ui.aiBusy) { ui.aiAbort?.abort(); return; }
-    if (!S.aiDraft.trim()) return toast('Describe what you want to build first', 'err');
-    const sample = ui.sample; if (!sample) return;
-    const prompt = buildPrompt(S, P(), S.aiDraft, S.aiInc) + '\n\nReply with the ```json block first, then at most 3 short sentences.';
-    ui.aiBusy = true; ui.aiAbort = new AbortController(); renderPanel();
-    const stat = () => $('#aistat');
-    try {
-      const res = await sample(prompt, { modelTier: 'complex', signal: ui.aiAbort.signal, onText: ({ text }) => { ui.aiStream = text; const el = stat(); if (el) el.textContent = text.length < 20 ? 'Claude is thinking…' : `Designing… ${Math.round(text.length / 100) / 10}k characters`; } });
-      ui.aiBusy = false; ui.aiReply = res.text; renderPanel();
-      A.aiImport({ dataset: { m: 'new' } });
-    } catch (e) {
-      ui.aiBusy = false; if (ui.aiStream) ui.aiReply = ui.aiStream; renderPanel();
-      if (e?.code === 'not_granted') { ui.sample = null; renderPanel(); toast('Claude access was declined — use Copy prompt instead', 'err'); }
-      else if (e?.name === 'AbortError' || e?.code === 'aborted') toast('Stopped');
-      else if (e?.code === 'rate_limited') toast('Too many requests — wait a minute and try again', 'err');
-      else toast(e?.message || 'Claude could not answer', 'err');
-    }
-    ui.aiStream = '';
+    const ed = editing();
+    if (!(ed ? S.aiEdit : S.aiDraft).trim()) return toast(ed ? 'Say what to change first' : 'Describe what you want to build first', 'err');
+    const text = await runSample(promptNow() + '\n\nReply with the ```json block first, then at most 3 short sentences.', { render: () => { if (ui.tab === 'ai') renderPanel(); } });
+    if (!text) return;
+    ui.aiReply = text; renderPanel();
+    A.aiImport({ dataset: { m: ed ? 'edit' : 'new' } });
   },
   aiImport: el => {
     const txt = (ui.aiReply || $('#aireply')?.value || '').trim(); if (!txt) return toast('Paste the AI reply first', 'err');
+    if (el.dataset.m === 'edit') return reviewEdit(txt);
     try {
       const obj = extractJSON(txt);
       if (obj.kerfProject && obj.project) return importProjectFile(obj);
@@ -550,6 +547,34 @@ const A = {
       if (!isDesk()) main.setSnap('half');
     } catch (e) { toast(e.message, 'err'); }
   },
+  applyEdit: () => { const sh = topSub(); const np = sh?.np; if (!np) return; commit(() => { const i = S.projects.findIndex(p => p.id === np.id); refillAll(np); S.projects[i] = np; }); ui.aiReply = ''; S.aiEdit = ''; save(); sh.close(); refresh(); toast('Changes applied — Undo to go back'); },
+  // scanning
+  scanTools: () => openScan('tools'),
+  scanLumber: () => openScan('lumber'),
+  scanDelFile: el => { const st = topSub().scan; const f = st.files.splice(+el.dataset.i, 1)[0]; if (f?._u) URL.revokeObjectURL(f._u); topSub().rerender(); },
+  scanRun: async () => { if (ui.aiBusy) { ui.aiAbort?.abort(); return; } const sh = topSub(), st = sh.scan; if (!st.files.length) return; const text = await runSample(scanPrompt(st), { images: st.files, stat: '#scanstat', render: () => sh.rerender() }); if (text) parseScan(st, text); },
+  scanCopy: async () => { toast(await copyText(scanPrompt(topSub().scan)) ? 'Scan prompt copied' : 'Copy failed'); },
+  scanRead: () => { const st = topSub().scan; const t = ($('#scanreply')?.value || st.reply || '').trim(); if (!t) return toast('Paste the reply first', 'err'); parseScan(st, t); },
+  scanBack: () => { const sh = topSub(); sh.scan.items = null; sh.rerender(); },
+  scanToggle: el => { const st = topSub().scan; const it = st.items[+el.dataset.i]; it.on = !it.on; topSub().rerender(); },
+  scanAct: el => { const st = topSub().scan; st.items[+el.dataset.i].action = el.dataset.v; topSub().rerender(); },
+  scanSave: () => {
+    const sh = topSub(), st = sh.scan; const pick = st.items.filter(x => x.on); let flagged = 0;
+    commit(() => {
+      for (const it of pick) {
+        if (it.unsure.length) flagged++;
+        if (st.kind === 'tools') {
+          const ex = it.action === 'update' && S.tools.find(x => x.id === it.target);
+          if (ex) { ex.name = it.name; ex.p = { ...ex.p, ...it.p }; } else { const t = newTool(it.type); t.name = it.name; t.p = { ...t.p, ...it.p }; S.tools.push(t); }
+        } else {
+          const ex = it.action === 'update' && S.stock.find(x => x.id === it.target);
+          if (ex) ex.qty += it.qty; else S.stock.push(newStock({ kind: it.kind, t: it.t, w: it.w, len: it.len, qty: it.qty, mat: it.mat, name: it.name }));
+        }
+      }
+    });
+    sh.close(); openTab(st.kind === 'tools' ? 'tools' : 'stock');
+    toast(`Saved ${pick.length}${flagged ? ` — double-check ${flagged} flagged` : ''}`);
+  },
   // projects
   pjOpen: el => { S.cur = el.dataset.id; ui.sel = null; save(); refresh(); topSub()?.rerender(); setTimeout(() => fit(), 30); },
   pjNew: () => { const p = newProject('Project ' + (S.projects.length + 1)); commit(() => { S.projects.push(p); S.cur = p.id; }); ui.sel = null; topSub()?.rerender(); refresh(); },
@@ -559,7 +584,82 @@ const A = {
   pjImport: () => { const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.json,application/json,text/plain'; inp.onchange = async () => { const f = inp.files[0]; if (!f) return; try { const obj = JSON.parse(await f.text()); if (obj.kerfProject) importProjectFile(obj); else { const np = projectFromAI(obj, S); commit(() => { S.projects.push(np); S.cur = np.id; }); refresh(); fit(); toast('Imported'); } topSub()?.rerender(); } catch (e) { toast('Not a valid project file', 'err'); } }; inp.click(); },
   resetAll: el => { if (!armConfirm(el, 'Tap again — erases everything')) return; pushUndo(); S = defaultState(); const d = demoProject(); S.projects = [d]; S.cur = d.id; save(); topSub()?.close(); refresh(); fit(); },
 };
-function refill(p, i) { const tag = p.id + ':' + i; const objs = P().objects.filter(o => o.slotOf === tag); if (!objs.length) return; const types = objs.map(o => o.type); const uniq = new Set(types); fillSlots(P(), p, i, uniq.size > 1 ? 'random' : types[0]); }
+function refill(p, i) { const tag = p.id + ':' + i; if (!P().objects.some(o => o.slotOf === tag)) return; fillSlots(P(), p, i, 'keep'); }
+function refillAll(pr) { const tags = [...new Set(pr.objects.filter(o => o.slotOf).map(o => o.slotOf))]; for (const tag of tags) { const [pid, fi] = tag.split(':'); const p = pr.parts.find(x => x.id === pid); const f = p?.features[+fi]; if (f && f.type === 'slot' && f.face === 'top') fillSlots(pr, p, +fi, 'keep'); else pr.objects = pr.objects.filter(o => o.slotOf !== tag); } }
+async function runSample(prompt, opts = {}) {
+  if (!ui.sample) return null;
+  ui.aiBusy = true; ui.aiAbort = new AbortController(); opts.render?.();
+  const o = { modelTier: 'complex', signal: ui.aiAbort.signal, cache: false, onText: ({ text }) => { ui.aiStream = text; const el = $(opts.stat || '#aistat'); if (el) el.textContent = `Writing… ${(text.length / 1000).toFixed(1)}k characters`; } };
+  if (opts.images?.length) o.images = opts.images;
+  try { const res = await ui.sample(prompt, o); return res.text; }
+  catch (e) {
+    const c = e?.code;
+    if (c === 'cancelled') toast('Stopped');
+    else if (c === 'not_granted' || c === 'sampling_disabled' || c === 'not_declared' || c === 'capability_disabled') { ui.sample = null; toast('Claude isn\'t available here — use Copy prompt instead', 'err'); }
+    else if (c === 'images_unavailable') { ui.imgOk = false; toast('Photos can\'t be sent from here — use the copy steps below', 'err'); }
+    else if (c === 'image_rejected') toast('A photo couldn\'t be read — try JPEG or PNG, or fewer photos', 'err');
+    else if (c === 'rate_limited') toast(e.reason === 'usage_limit' ? 'You\'ve hit your Claude usage limit for now' : 'Too many requests — wait a minute and try again', 'err');
+    else if (c === 'refused') toast('Claude declined that one — try rewording', 'err');
+    else toast('Claude couldn\'t finish — try again', 'err');
+    return null;
+  } finally { ui.aiBusy = false; ui.aiStream = ''; opts.render?.(); }
+}
+function reviewEdit(txt) {
+  let np; try { np = projectFromAI(extractJSON(txt), S, P()); } catch (e) { toast(e.message, 'err'); return; }
+  const diff = diffProjects(P(), np, v => fmt(v)); const said = np._changes || []; delete np._changes;
+  const sh = openSub('Review changes', `${said.length ? `<div class="sech"><h3>The AI says it</h3></div><ul class="chg">${said.map(c => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}
+   <div class="sech"><h3>What actually changes</h3></div>${diff.length ? `<ul class="chg">${diff.map(c => `<li>${esc(c)}</li>`).join('')}</ul>` : '<div class="warn">The reply doesn\'t change anything in the design.</div>'}
+   <p class="hint">Your keys stay in their slots and your checked-off steps are kept. You can Undo after applying.</p>
+   <div class="g2"><button class="btn" data-act="closeSub">Cancel</button><button class="btn pri" data-act="applyEdit" ${diff.length ? '' : 'disabled style="opacity:.4"'}>${I('check', 17)} Apply</button></div>`);
+  sh.np = np;
+}
+/* ---------- photo scanning ---------- */
+function openScan(kind) {
+  const st = { kind, files: [], items: null, note: '', reply: '' };
+  const sh = openSub(kind === 'tools' ? 'Scan my tools' : 'Scan my lumber', '');
+  sh.scan = st; sh.rerender = () => sh.render(() => scanView(st)); sh.rerender();
+  sh.body.addEventListener('change', e => { if (e.target.id === 'scanfiles') { st.files = [...st.files, ...e.target.files].slice(0, ui.imgMax || 10); sh.rerender(); } });
+  sh.body.addEventListener('input', e => { if (e.target.id === 'scannote') st.note = e.target.value; if (e.target.id === 'scanreply') st.reply = e.target.value; });
+}
+const scanPrompt = st => st.kind === 'tools' ? toolScanPrompt(st.note) : lumberScanPrompt(st.note);
+function scanView(st) {
+  const T = st.kind === 'tools';
+  if (st.items) {
+    const rows = st.items.map((it, i) => {
+      const sum = T ? (TOOLS[it.type].p.filter(x => x[2] !== 'bool').slice(0, 3).map(([k, l, kind]) => kind === 'len' ? `${l.toLowerCase().replace(/ \(.*\)/, '')} ${fmt(it.p[k])}` : kind === 'num' ? `${l.toLowerCase()} ${it.p[k]}` : String(it.p[k]).slice(0, 24)).join(' · ')) : `${MATERIALS[it.mat]?.n || it.mat} · ${it.qty} piece${it.qty > 1 ? 's' : ''}`;
+      const title = T ? it.name : `${it.name ? it.name + ' · ' : ''}${stockLabel(it)}`;
+      const tgt = it.target ? (T ? S.tools.find(x => x.id === it.target)?.name : stockLabel(S.stock.find(x => x.id === it.target) || it)) : '';
+      return `<div class="card"><div class="row"><button class="chk2 ${it.on ? 'on' : ''}" data-act="scanToggle" data-i="${i}">${it.on ? I('check', 16, 3) : ''}</button><div class="grow"><b style="white-space:normal">${esc(title)}</b><small style="white-space:normal">${esc(sum)}</small>${it.unsure.length ? `<small class="red" style="white-space:normal">Check: ${esc(it.unsure.join(', '))}</small>` : ''}${it.note ? `<small style="white-space:normal">${esc(it.note)}</small>` : ''}</div></div>
+        ${it.target ? `<div style="padding:0 12px 10px"><div class="seg"><button class="${it.action === 'update' ? 'on' : ''}" data-act="scanAct" data-i="${i}" data-v="update">${T ? 'Update' : 'Add to'} “${esc(String(tgt).slice(0, 22))}”</button><button class="${it.action === 'add' ? 'on' : ''}" data-act="scanAct" data-i="${i}" data-v="add">Add new</button></div></div>` : ''}</div>`;
+    }).join('');
+    const n = st.items.filter(x => x.on).length;
+    return `<p class="hint" style="margin-top:0">Here's what was found. Untick anything wrong — you can fine-tune every value after saving.</p>${rows || '<div class="empty">Nothing recognized. Try clearer photos of labels.</div>'}
+      <div class="g2" style="margin-top:8px"><button class="btn" data-act="scanBack">Back</button><button class="btn pri" data-act="scanSave" ${n ? '' : 'disabled style="opacity:.4"'}>Save ${n}</button></div>`;
+  }
+  const tips = T ? 'Best results: one photo per tool showing its <b>label or spec plate</b> (model number, blade size, max depth). Lay bit sets out flat so the sizes are readable.' : 'Best results: photograph board ends (the stamps) and lay a tape measure along the pile so lengths can be read.';
+  let h = `<p class="hint" style="margin-top:0">${tips}</p>`;
+  if (ui.sample && ui.imgOk) {
+    h += `<div class="thumbs">${st.files.map((f, i) => { f._u = f._u || URL.createObjectURL(f); return `<div><img src="${f._u}" alt=""><button data-act="scanDelFile" data-i="${i}">${I('close', 13, 2.6)}</button></div>`; }).join('')}</div>
+      <label class="btn wide" style="cursor:pointer">${I('camera', 18)} ${st.files.length ? 'Add more photos' : 'Take or choose photos'}<input type="file" id="scanfiles" accept="${esc((ui.imgTypes || ['image/*']).join(','))}" multiple hidden></label>
+      <input class="tin" id="scannote" placeholder="Anything to add? e.g. “router is a Bosch 1617”" value="${esc(st.note)}">
+      <button class="btn pri wide" data-act="scanRun" ${st.files.length || ui.aiBusy ? '' : 'disabled style="opacity:.4"'}>${ui.aiBusy ? `${I('close', 17)} Stop` : `${I('wand', 18)} Identify with Claude`}</button>
+      ${ui.aiBusy ? `<div class="okb" id="scanstat">Claude is looking at your photos… (up to a minute)</div>` : ''}
+      <div class="or">or use another AI app</div>`;
+  }
+  h += `<ol class="steps3"><li><button class="btn sm" data-act="scanCopy">${I('copy', 15)} Copy the scan prompt</button></li><li>Open the Claude or ChatGPT app, attach your photos, paste the prompt and send.</li><li>Paste the whole reply here:</li></ol>
+    <textarea class="ta" id="scanreply" style="min-height:90px;font-size:13px" placeholder="Paste the reply…">${esc(st.reply)}</textarea>
+    <button class="btn wide" data-act="scanRead">Read reply</button>`;
+  return h;
+}
+function parseScan(st, text) {
+  let list; try { const obj = extractJSON(text); list = st.kind === 'tools' ? toolsFromAI(obj) : lumberFromAI(obj); } catch (e) { toast(e.message, 'err'); return; }
+  if (!list.length) { toast('No ' + st.kind + ' found in that reply', 'err'); return; }
+  st.items = list.map(it => {
+    const tgt = st.kind === 'tools' ? S.tools.find(x => x.type === it.type) : S.stock.find(x => x.kind === it.kind && Math.abs(x.t - it.t) < .03 && Math.abs(x.w - it.w) < .03 && Math.abs(x.len - it.len) < .5);
+    return { ...it, on: !it.unsure.includes('owned?'), target: tgt?.id || null, action: tgt ? 'update' : 'add' };
+  });
+  topSub()?.rerender();
+}
 function importProjectFile(obj) {
   const pr = obj.project; pr.id = uid('j');
   commit(() => {
@@ -623,7 +723,7 @@ function bindEvents() {
 function init() {
   S = load();
   if (!S) { S = defaultState(); const d = demoProject(); S.projects = [d]; S.cur = d.id; save(); }
-  S.aiInc = S.aiInc || { stock: 1, tools: 1, design: 1, objects: 1 }; if (S.expObj == null) S.expObj = false; if (S.gravity == null) S.gravity = true;
+  S.aiInc = S.aiInc || { stock: 1, tools: 1, design: 1, objects: 1 }; S.aiEdit = S.aiEdit || ''; S.aiMode = S.aiMode || 'new'; if (S.expObj == null) S.expObj = false; if (S.gravity == null) S.gravity = true;
   units.mode = S.units;
   main = new Sheet($('#sheet'), { onClose: () => { document.body.classList.remove('panel'); renderTabs(); renderSel(); } });
   $('#sheet [data-act="closeSheet"]').innerHTML = I('close');
@@ -635,7 +735,7 @@ function init() {
     measured: () => { },
   });
   renderTabs(); renderRail(); bindEvents(); refresh();
-  try { if (typeof claude !== 'undefined' && claude.use) { claude.use('sample').then(sm => { ui.sample = sm; if (ui.tab === 'ai') renderPanel(); }).catch(() => { }); claude.use('downloads').then(d => { ui.dl = d; }).catch(() => { }); } } catch (e) { }
+  try { if (typeof claude !== 'undefined' && claude.use) { claude.use('sample').then(async sm => { ui.sample = sm; if (sm) { try { const lim = await sm.limits(); ui.imgOk = !!lim?.images; ui.imgMax = lim?.images?.maxCount || 10; ui.imgTypes = lim?.images?.mediaTypes; } catch (e) { ui.imgOk = false; } } if (main.isOpen) renderPanel(); topSub()?.rerender?.(); }).catch(() => { }); claude.use('downloads').then(d => { ui.dl = d; }).catch(() => { }); } } catch (e) { }
   setTimeout(() => fit(null, new (G.cam.position.constructor)(1, .85, 1.25)), 60);
 }
 init();
