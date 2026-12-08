@@ -1,0 +1,10 @@
+{
+  "name": "kerf",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Kerf — Lumber Lab: 3D woodworking planner with cut lists and tool-aware build steps",
+  "type": "module",
+  "scripts": { "build": "node build.mjs && cp dist/index.html index.html" },
+  "dependencies": { "three": "0.160.0", "three-bvh-csg": "0.0.16", "three-mesh-bvh": "0.7.6" },
+  "devDependencies": { "esbuild": "^0.24.0" }
+}
