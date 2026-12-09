@@ -1,5 +1,6 @@
 import { uid, frac, parseInches } from './util.js';
 import { TOOLS, OBJECTS, MATERIALS, profileName, newProject, newPart, FEAT } from './data.js';
+import { presetRot, orientOf, worldSize } from './geo.js';
 
 const r3 = v => Math.round(v * 1000) / 1000;
 function stockLine(s) { return `- ${s.id}: ${s.kind === 'sheet' ? `${s.name || 'sheet'} ${r3(s.t)}" thick, ${r3(s.w)}" × ${r3(s.len)}"` : `${profileName(s.t, s.w)} (actual ${r3(s.t)}" × ${r3(s.w)}") × ${r3(s.len)}" long`}, qty ${s.qty}, ${MATERIALS[s.mat]?.n || s.mat}${s.name && s.kind !== 'sheet' ? ` ("${s.name}")` : ''}`; }
@@ -7,10 +8,16 @@ function toolLine(t) {
   const d = TOOLS[t.type]; const ps = (d?.p || []).map(([k, label, kind]) => { const v = t.p[k]; if (v === '' || v == null) return null; return `${label}: ${kind === 'len' ? r3(v) + '"' : kind === 'bool' ? (v ? 'yes' : 'no') : v}`; }).filter(Boolean);
   return `- ${t.id}: ${t.name}${t.name !== d?.n ? ` (${d?.n})` : ''}${ps.length ? ' — ' + ps.join('; ') : ''}`;
 }
+export function placeOf(p) {
+  const o = orientOf(p.rot);
+  if (!o) return { pos: p.pos.map(r3), rot: p.rot.map(r3) };
+  const sz = worldSize(p); return { orient: o.orient, turn: o.turn, at: p.pos.map((c, i) => r3(c - sz[i] / 2)) };
+}
 export function designJSON(proj) {
   return {
-    name: proj.name, parts: proj.parts.map(p => ({ id: p.id, name: p.name, stock: p.stock || undefined, l: r3(p.l), w: r3(p.w), t: r3(p.t), mat: p.mat, pos: p.pos.map(r3), rot: p.rot.map(r3), features: p.features })),
-    objects: proj.objects.map(o => ({ type: o.type, name: o.name, pos: o.pos.map(r3), rot: o.rot.map(r3), ...(o.dims ? { dims: o.dims } : {}) }))
+    name: proj.name, parts: proj.parts.map(p => ({ id: p.id, name: p.name, stock: p.stock || undefined, l: r3(p.l), w: r3(p.w), t: r3(p.t), mat: p.mat, ...placeOf(p), features: p.features })),
+    objects: proj.objects.filter(o => !o.slotOf).map(o => ({ type: o.type, name: o.name, pos: o.pos.map(r3), rot: o.rot.map(r3), ...(o.dims ? { dims: o.dims } : {}) })),
+    ...(proj.objects.some(o => o.slotOf) ? { objectsInSlots: proj.objects.filter(o => o.slotOf).length } : {})
   };
 }
 export function buildPrompt(S, proj, text, inc) {
@@ -33,7 +40,7 @@ Return ONE fenced \`\`\`json code block that matches the schema below. I paste i
   "parts": [{
     "id": "A", "name": "Key bar", "stock": "s1", "mat": "spf",
     "l": 12, "w": 3.5, "t": 1.5,
-    "pos": [0, 0.75, 0], "rot": [0, 0, 0],
+    "orient": "flat", "turn": 0, "at": [0, 0, 0],
     "features": [
       {"type":"slot","face":"top","at":1.5,"width":0.1875,"off":0,"span":3.5,"depth":1,"count":6,"spacing":1.5,"rep":"len"},
       {"type":"hole","face":"top","at":6,"off":1.75,"dia":0.375,"depth":0,"count":1,"spacing":0,"rep":"len"},
@@ -57,19 +64,33 @@ Return ONE fenced \`\`\`json code block that matches the schema below. I paste i
 }
 \`\`\`
 
-## Geometry rules (important — the app draws exactly what you send)
-- Each part is a rectangular board: l = length along its local X, t = thickness along local Y (up when lying flat), w = width along local Z.
-- "pos" = world position of the part's CENTER. The floor is y = 0, so a 2x4 lying flat on the floor has y = 0.75. +X = right, +Y = up, +Z = toward the viewer (front).
-- "rot" = degrees about X, Y, Z (applied in that order) around the center. [0,0,90] stands a board upright; [90,0,0] stands it on its edge.
-- Feature coordinates are measured on the unrotated part from its LEFT end (x = 0) and BACK edge (z = 0):
-  - faces: top, bottom (the wide faces), front, back (the narrow edges), start (left end), end (right end).
+## How to place parts — read carefully, the app draws exactly this
+Picture a workbench in front of you. X runs LEFT → RIGHT. Y runs UP from the floor (floor = 0). Z runs from the BACK wall TOWARD you.
+Every part is a board: l = length, w = width, t = thickness.
+"orient" = how the board sits (this sets which way each size points in the world):
+  - "flat": lying on its wide face, like a 2x4 on the floor. World size → X = l, Y = t, Z = w.
+  - "edge": standing on its narrow edge, still long left-to-right (its top face now faces you). World size → X = l, Y = w, Z = t.
+  - "upright": standing on its end like a post (its right end is up, its top face faces left). World size → X = t, Y = l, Z = w.
+"turn": 0 or 90. 90 swings the part a quarter turn so its length runs back-to-front instead of left-to-right (swap the X and Z sizes).
+"at": [x, y, z] = the part's LEFT-BACK-BOTTOM corner (its smallest x, y and z). So the part fills the box from "at" to "at" + world size.
+- Touching parts share a face EXACTLY (a part resting on a 1.5"-tall part has at[1] = 1.5). Real boards can't overlap — no two boxes may overlap.
+- Before answering, write every part's box (at → at + world size) in your head and check: touching faces match, nothing overlaps, nothing floats.
+
+Worked example — a 24" shelf (1x8: t 0.75, w 7.25) on two upright 2x4 legs 12" tall:
+  legL: l 12, w 3.5, t 1.5, "orient":"upright" → world X 1.5, Y 12, Z 3.5 → "at":[0, 0, 1.875]   (1.875 centers the 3.5" leg under the 7.25" shelf)
+  legR: same → "at":[22.5, 0, 1.875]   (24 − 1.5)
+  shelf: l 24, w 7.25, t 0.75, "orient":"flat" → world X 24, Y 0.75, Z 7.25 → "at":[0, 12, 0]   (sits on the 12"-tall legs)
+
+## Cuts on a part ("features")
+Describe cuts as if the board were lying FLAT in front of you BEFORE it's oriented: "top" = wide face facing up, "bottom" = wide face down, "front" = narrow edge facing you, "back" = narrow edge away from you, "start" = left end, "end" = right end. Measure from the LEFT end and the BACK edge.
   - top/bottom: at = distance from the left end, off = distance from the back edge.
   - front/back: at = distance from the left end, off = height up from the bottom face.
   - start/end: at = height up from the bottom face, off = distance from the back edge.
 - slot = rectangular cut-out (dado, groove, notch, rabbet, mortise): "width" runs along the length, "span" runs across the face, "depth" goes into the face (depth ≥ thickness = through). count/spacing repeat it center-to-center; rep "len" repeats along the length, "across" repeats across the face.
 - hole: depth 0 = through. screw: drawn from the face inward, "into" = id of the part it bites into, kind wood|deck|pocket|lag.
 - miter: angle = degrees off square as read on a miter-saw scale; "long" = which edge keeps the full length (front|back); bevel = blade tilt; bevelLong = top|bottom.
-- Parts must touch where they join (no gaps or overlaps) so the app can describe the assembly.
+- Objects use "pos" = the point where the object's BOTTOM-CENTER sits, and "rot" in degrees.
+- Only for a part at an odd angle (not flat/edge/upright), use "pos" (its CENTER) + "rot" [x, y, z degrees] instead of orient/turn/at.
 
 ## Step rules
 - Use only my stock ids and my tool ids. Give every cut on MY tools with exact settings: miter/bevel angles, blade height, fence or stop-block distance (to which side of the blade), router bit + depth per pass + guide offset, drill bit + depth, number of passes, and kerf allowance.
@@ -114,8 +135,17 @@ export function projectFromAI(obj, S, base) {
   obj.parts.forEach((q, i) => {
     const st = S.stock.find(s => s.id === q.stock);
     const p = newPart({ name: String(q.name || q.id || `Part ${i + 1}`), stock: st ? st.id : null, l: num(q.l, 12), w: num(q.w, st?.w ?? 3.5), t: num(q.t, st?.t ?? 1.5), mat: MATERIALS[q.mat] ? q.mat : (st?.mat || 'spf') });
-    if (Array.isArray(q.pos)) p.pos = vec(q.pos); else { p.pos = [x + p.l / 2, p.t / 2, 0]; x += p.l + 2; }
-    p.rot = vec(q.rot);
+    const ori = String(q.orient || '').toLowerCase().replace('standing', 'upright').replace('post', 'upright');
+    if (['flat', 'edge', 'upright'].includes(ori) || Array.isArray(q.at)) {
+      p.rot = presetRot(['flat', 'edge', 'upright'].includes(ori) ? ori : 'flat', [0, 90, 180, 270].includes(+q.turn) ? +q.turn : (num(q.turn) ? 90 : 0));
+      const sz = worldSize(p);
+      if (Array.isArray(q.at)) { const at = vec(q.at); p.pos = at.map((v, k) => v + sz[k] / 2); }
+      else if (Array.isArray(q.pos)) p.pos = vec(q.pos);
+      else { p.pos = [x + sz[0] / 2, sz[1] / 2, sz[2] / 2]; x += sz[0] + 2; }
+    } else {
+      p.rot = vec(q.rot);
+      if (Array.isArray(q.pos)) p.pos = vec(q.pos); else { p.pos = [x + p.l / 2, p.t / 2, 0]; x += p.l + 2; }
+    }
     if (base && q.id != null && base.parts.some(b => b.id === String(q.id)) && !proj.parts.some(x => x.id === String(q.id))) p.id = String(q.id);
     idMap[q.id ?? i] = p.id; p._aiId = q.id;
     p.features = (q.features || []).map(f => normFeat(f, p)).filter(Boolean);
@@ -149,7 +179,8 @@ export function buildEditPrompt(S, proj, request, inc) {
   L.push(schema);
   L.push(`\n## Edit rules (these override anything above)
 - Return the COMPLETE updated design in one \`\`\`json block, same schema.
-- Keep every existing part "id" exactly. Keep every value I did not ask to change exactly as it is — same numbers, same feature order.
+- Keep every existing part "id" exactly. Keep every value I did not ask to change exactly as it is — same numbers, same orient/turn/at, same feature order.
+- If you lengthen or move a part, re-check every part that touches it and move those too so faces still meet and nothing overlaps.
 - New parts get new short ids. To delete a part, leave it out.
 - Leave out "objects" unless my request is about them (the app keeps its current objects). Leave out "steps" unless I ask for them.
 - Add "changes": ["one short sentence per change, with the numbers"].

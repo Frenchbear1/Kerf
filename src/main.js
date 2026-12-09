@@ -1,6 +1,6 @@
 import { $, $$, uid, deep, esc, units, fmt, fmtIn, fmtLen, frac, parseLen, toast, copyText, download, lsGet, lsSet, clamp } from './util.js';
 import { NOMINAL, SHEETS, LENGTHS, MATERIALS, TOOLS, GARAGE_KIT, OBJECTS, KEY_TYPES, HEAD_COLORS, FEAT, FACE_NAMES, objDims, objInsert, profileName, stockLabel, newTool, newStock, newPart, newProject, defaultState, nominalOf } from './data.js';
-import { G, setInset, initScene, sync, fit, setView, focusPart, highlight, clearHighlight, clearMeasure, localToWorld, instances, faceInfo, exportSTL, exportOBJ, worldBox } from './geo.js';
+import { G, setInset, presetRot, orientOf, yawRot, worldSize, overlaps, separate, initScene, sync, fit, setView, focusPart, highlight, clearHighlight, clearMeasure, localToWorld, instances, faceInfo, exportSTL, exportOBJ, worldBox } from './geo.js';
 import { cutPlan, autoSteps, mapAISteps, partSVG, boardSVG, screwTotals } from './plan.js';
 import { buildPrompt, buildEditPrompt, diffProjects, extractJSON, projectFromAI, toolScanPrompt, lumberScanPrompt, toolsFromAI, lumberFromAI } from './ai.js';
 import { I } from './icons.js';
@@ -274,9 +274,10 @@ function partInspector(p) {
    <div class="g2">${fSel('From stock', pp + ':stock', p.stock || '', [['', 'Auto-match'], ...S.stock.map(s => [s.id, (s.name ? s.name + ' · ' : '') + stockLabel(s)])])}${fSel('Wood', pp + ':mat', p.mat, matOpts())}</div>
    <div class="g3">${fLen('Length', pp + ':l', p.l)}${fLen('Width', pp + ':w', p.w)}${fLen('Thick', pp + ':t', p.t)}</div>
    ${st && p.l > st.len ? `<div class="warn">Longer than your ${fmtLen(st.len)} boards.</div>` : ''}
+   ${(() => { const ov = overlaps().filter(o => o.a === p.id || o.b === p.id); return ov.length ? `<div class="warn">${I('info', 15)} Passes through ${ov.map(o => `“${esc(P().parts.find(q => q.id === (o.a === p.id ? o.b : o.a))?.name || '')}” by ${fmt(o.depth)}`).join(', ')} — real boards can't do that. <button class="btn sm" style="margin-top:8px" data-act="pushApart">Push apart</button></div>` : ''; })()}
    <div class="hs" style="margin-top:12px"><button class="chip" data-act="orient" data-o="flat">Lay flat</button><button class="chip" data-act="orient" data-o="edge">On edge</button><button class="chip" data-act="orient" data-o="up">Upright</button><button class="chip" data-act="turn">Turn 90°</button><button class="chip" data-act="floor">Drop to floor</button><button class="chip" data-act="dup">Duplicate</button><button class="chip" data-act="del" style="color:var(--red)">Delete</button></div>
-   <div class="feat ${ui.open.pos ? 'open' : ''}"><div class="row tap" data-act="toggle" data-id="pos"><div class="fi">${I('move', 15)}</div><div class="grow"><b>Position & rotation</b><small>x ${fmt(p.pos[0])} · y ${fmt(p.pos[1])} · z ${fmt(p.pos[2])} · ${p.rot.map(r => Math.round(r) + '°').join(' ')}</small></div><span class="chev">${I('chev', 18)}</span></div>
-   ${ui.open.pos ? `<div class="ed"><div class="g3">${fLen('X (right)', pp + ':pos.0', p.pos[0])}${fLen('Y (up)', pp + ':pos.1', p.pos[1])}${fLen('Z (front)', pp + ':pos.2', p.pos[2])}</div><div class="g3">${fNum('Tilt X', pp + ':rot.0', p.rot[0], { step: 15, unit: '°' })}${fNum('Turn Y', pp + ':rot.1', p.rot[1], { step: 15, unit: '°' })}${fNum('Roll Z', pp + ':rot.2', p.rot[2], { step: 15, unit: '°' })}</div><p class="hint" style="margin-top:8px">Tip: tap a selected piece in 3D and drag it. It snaps to ${fmt(S.snap, 64)} and to other parts' edges${S.gravity ? ', and stacks on what\'s below' : ''}.</p></div>` : ''}</div>
+   <div class="feat ${ui.open.pos ? 'open' : ''}"><div class="row tap" data-act="toggle" data-id="pos"><div class="fi">${I('move', 15)}</div><div class="grow"><b>Position & rotation</b><small>${(() => { const o = orientOf(p.rot); return o ? `${o.orient === 'upright' ? 'Upright' : o.orient === 'edge' ? 'On edge' : 'Flat'}${o.turn % 180 ? ', turned' : ''}` : 'Custom angle'; })()} · x ${fmt(p.pos[0])} · y ${fmt(p.pos[1])} · z ${fmt(p.pos[2])}</small></div><span class="chev">${I('chev', 18)}</span></div>
+   ${ui.open.pos ? `<div class="ed"><div class="g3">${fLen('X (right)', pp + ':pos.0', p.pos[0])}${fLen('Y (up)', pp + ':pos.1', p.pos[1])}${fLen('Z (front)', pp + ':pos.2', p.pos[2])}</div><details style="margin-top:8px"><summary class="hint" style="cursor:pointer">Exact rotation (degrees)</summary><div class="g3">${fNum('Tilt X', pp + ':rot.0', p.rot[0], { step: 15, unit: '°' })}${fNum('Turn Y', pp + ':rot.1', p.rot[1], { step: 15, unit: '°' })}${fNum('Roll Z', pp + ':rot.2', p.rot[2], { step: 15, unit: '°' })}</div></details><p class="hint" style="margin-top:8px">Tip: tap a selected piece in 3D and drag it. It snaps to ${fmt(S.snap, 64)} and to other parts' edges${S.gravity ? ', and stacks on what\'s below' : ''}.</p></div>` : ''}</div>
    <div class="sech" style="margin-top:14px"><h3>Cuts & hardware</h3></div>
    ${p.features.map((f, i) => { const [a, b] = featSummary(p, f); const k = 'f' + p.id + i; const op = ui.open[k]; return `<div class="feat ${op ? 'open' : ''}"><div class="row tap" data-act="toggle" data-id="${k}"><div class="fi ${f.type}">${f.type[0].toUpperCase()}</div><div class="grow"><b>${a}</b><small>${esc(b)}</small></div><span class="chev">${I('chev', 18)}</span></div>${op ? `<div class="ed">${featEditor(p, f, i)}</div>` : ''}</div>`; }).join('') || '<p class="hint">No cuts yet. Add slots, holes, miters or screws.</p>'}
    <div class="chips">${['slot', 'hole', 'miter', 'screw'].map(t => `<button class="chip" data-act="addFeat" data-t="${t}">${I('plus', 15)} ${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div>
@@ -317,6 +318,7 @@ function vBuild() {
   ${pr.summary ? `<p class="hint">${esc(pr.summary)}</p>` : ''}
   <button class="btn pri wide" style="height:52px;font-size:16px" data-act="play" data-i="${Math.min(doneN, steps.length - 1)}">${I('play', 18)} ${doneN ? `Continue — step ${Math.min(doneN + 1, steps.length)} of ${steps.length}` : `Start building · ${steps.length} steps`}</button>
   ${pr.aiSteps?.length ? `<div class="seg"><button class="${pr.stepSrc !== 'ai' ? 'on' : ''}" data-act="stepSrc" data-v="auto">Tool-aware steps</button><button class="${pr.stepSrc === 'ai' ? 'on' : ''}" data-act="stepSrc" data-v="ai">AI's steps</button></div>` : ''}
+  ${(() => { const ov = overlaps(); const nm = id => esc(pr.parts.find(q => q.id === id)?.name || ''); return ov.length ? `<div class="warn"><b>Parts pass through each other:</b><br>${ov.map(o => `“${nm(o.a)}” and “${nm(o.b)}” overlap by ${fmt(o.depth)}`).join('<br>')}<br><small class="mut">Select one and tap “Push apart”, or ask the AI to fix it.</small></div>` : ''; })()}
   ${plan.buy.length ? `<div class="warn"><b>Buy before you start:</b><br>${plan.buy.map(([k, n]) => `${n} × ${esc(k)}`).join('<br>')}</div>` : ''}
   ${sec('b-cut', 'Cut list', `<table class="cl"><tr><th>Part</th><th>Size</th><th>Board</th><th></th></tr>${cuts}</table><button class="btn sm" style="margin-top:10px" data-act="copyCuts">${I('copy', 15)} Copy cut list</button>`, true)}
   ${sec('b-boards', `Board layouts · kerf ${fmt(plan.kerf)}`, plan.boards.map(b => `<div style="margin:8px 0 2px;font-size:13px"><b>#${b.no}</b> ${esc(stockLabel(b.s))}${b.virt ? ' <span class="red">· buy</span>' : ''} <span class="mut">· ${b.s.kind === 'sheet' ? '' : fmt(Math.max(0, b.waste)) + ' left'}</span></div><div class="svgw">${boardSVG(b)}</div>`).join(''), true)}
@@ -439,7 +441,7 @@ function printPlan() {
 
 /* ================= actions ================= */
 const sel = () => selItem();
-function orientPart(it, o) { if (o === 'flat') it.rot = [0, it.rot[1], 0]; if (o === 'edge') it.rot = [90, it.rot[1], 0]; if (o === 'up') it.rot = [0, it.rot[1], 90]; }
+function orientPart(it, o) { const cur = orientOf(it.rot); it.rot = presetRot(o === 'up' ? 'upright' : o, cur ? cur.turn : 0); }
 function dropToFloor(kind, it) { sync(P(), ui); const b = worldBox(kind, it.id); if (b) it.pos[1] += -b.min.y; }
 function findSpot() { const pr = P(); if (!pr.parts.length && !pr.objects.length) return [0, 0]; let maxZ = -Infinity; for (const p of pr.parts) { const bb = worldBox('part', p.id); if (bb) maxZ = Math.max(maxZ, bb.max.z); } return [0, (isFinite(maxZ) ? maxZ : 0) + 3]; }
 const A = {
@@ -487,9 +489,10 @@ const A = {
   clearObjs: () => commit(() => { P().objects = []; }),
   dup: () => { const it = sel(); if (!it) return; const c = deep(it); c.id = uid(ui.sel.kind === 'part' ? 'p' : 'o'); c.name = it.name + ' copy'; delete c.slotOf; const b = worldBox(ui.sel.kind, it.id); c.pos[2] += b ? (b.max.z - b.min.z) + 1 : 2; commit(() => (ui.sel.kind === 'part' ? P().parts : P().objects).push(c)); ui.sel = { kind: ui.sel.kind, id: c.id }; refresh(); },
   del: () => { const it = sel(); if (!it) return; const k = ui.sel.kind; commit(() => { if (k === 'part') { P().parts = P().parts.filter(x => x.id !== it.id); P().objects = P().objects.filter(o => !o.slotOf?.startsWith(it.id + ':')); } else P().objects = P().objects.filter(x => x.id !== it.id); }); ui.sel = null; refresh(); toast('Deleted — Undo to restore'); },
-  turn: () => { const it = sel(); if (it) commit(() => { it.rot[1] = ((it.rot[1] || 0) + 90) % 360; }); },
-  onedge: () => { const it = sel(); if (it) commit(() => { it.rot[0] = Math.abs(it.rot[0]) === 90 ? 0 : 90; it.rot[2] = 0; }); const it2 = sel(); if (it2) { dropToFloor('part', it2); refresh(); } },
-  orient: el => { const it = sel(); if (it) { commit(() => orientPart(it, el.dataset.o)); dropToFloor('part', it); save(); refresh(); } },
+  turn: () => { const it = sel(); if (!it) return; commit(() => { it.rot = yawRot(it.rot, 90); }); if (ui.sel.kind === 'part') { const np = separate(it.id); if (np) { it.pos = np; save(); refresh(); } } },
+  onedge: () => { const it = sel(); if (!it) return; const o = orientOf(it.rot); commit(() => orientPart(it, o?.orient === 'edge' ? 'flat' : 'edge')); dropToFloor('part', it); const np = separate(it.id); if (np) it.pos = np; save(); refresh(); },
+  pushApart: () => { const it = sel(); if (!it) return; pushUndo(); const np = separate(it.id); if (np) { it.pos = np; save(); refresh(); toast('Pushed apart'); } },
+  orient: el => { const it = sel(); if (it) { commit(() => orientPart(it, el.dataset.o)); dropToFloor('part', it); const np = separate(it.id); if (np) it.pos = np; save(); refresh(); } },
   floor: () => { const it = sel(); if (it) { pushUndo(); dropToFloor(ui.sel.kind, it); save(); refresh(); } },
   addFeat: el => { const p = sel(); if (!p) return; commit(() => p.features.push(FEAT[el.dataset.t](p))); ui.open['f' + p.id + (p.features.length - 1)] = true; renderPanel(); highlight(p, p.features.length - 1); },
   dupFeat: el => { const p = P().parts.find(x => x.id === el.dataset.p); commit(() => p.features.splice(+el.dataset.i + 1, 0, deep(p.features[+el.dataset.i]))); },
@@ -547,7 +550,7 @@ const A = {
       if (!isDesk()) main.setSnap('half');
     } catch (e) { toast(e.message, 'err'); }
   },
-  applyEdit: () => { const sh = topSub(); const np = sh?.np; if (!np) return; commit(() => { const i = S.projects.findIndex(p => p.id === np.id); refillAll(np); S.projects[i] = np; }); ui.aiReply = ''; S.aiEdit = ''; save(); sh.close(); refresh(); toast('Changes applied — Undo to go back'); },
+  applyEdit: () => { const sh = topSub(); const np = sh?.np; if (!np) return; commit(() => { const i = S.projects.findIndex(p => p.id === np.id); refillAll(np); S.projects[i] = np; }); ui.aiReply = ''; S.aiEdit = ''; save(); sh.close(); refresh(); const ov = overlaps().length; toast(ov ? `Applied — ${ov} overlap${ov > 1 ? 's' : ''} to fix (see Build tab)` : 'Changes applied — Undo to go back', ov ? 'err' : ''); },
   // scanning
   scanTools: () => openScan('tools'),
   scanLumber: () => openScan('lumber'),
@@ -698,7 +701,6 @@ function bindEvents() {
     else if (ui.player?.open && e.key === 'ArrowRight') navStep(1); else if (ui.player?.open && e.key === 'ArrowLeft') navStep(-1);
   });
   // steppers with press-and-hold
-  let hold = null;
   const stepOnce = btn => {
     const path = btn.dataset.step, k = btn.dataset.k, d = +btn.dataset.d; const [o, key, kind, id] = target(path); if (!o) return;
     let v = +o[key] || 0;
@@ -709,13 +711,22 @@ function bindEvents() {
     if (kind === 'feat') { const p = P().parts.find(x => x.id === id); if (p && p.features[+path.split(':')[2]]?.type === 'slot') refill(p, +path.split(':')[2]); }
     sync(P(), ui);
   };
+  let hold = null;
+  const stopHold = () => { if (!hold) return; clearTimeout(hold.t); hold = null; save(); refresh(); };
   document.addEventListener('pointerdown', e => {
     const btn = e.target.closest('[data-step]'); if (!btn) return; e.preventDefault();
-    pushUndo(); stepOnce(btn);
-    hold = { btn, t: setTimeout(function rep() { stepOnce(btn); hold.t = setTimeout(rep, 70); }, 420) };
+    if (hold) stopHold();
+    if (document.activeElement?.matches?.('input,select')) document.activeElement.blur();
+    const b2 = document.querySelector(`[data-step="${btn.dataset.step}"][data-d="${btn.dataset.d}"]`) || btn; // blur may re-render the panel
+    pushUndo(); stepOnce(b2);
+    try { b2.setPointerCapture(e.pointerId); } catch (err) { }
+    hold = { id: e.pointerId, start: performance.now(), n: 0 };
+    const rep = () => { if (!hold) return; if (!b2.isConnected || performance.now() - hold.start > 5000 || ++hold.n > 60) return stopHold(); stepOnce(b2); hold.t = setTimeout(rep, 80); };
+    hold.t = setTimeout(rep, 450);
   });
-  const release = () => { if (!hold) return; clearTimeout(hold.t); hold = null; save(); refresh(); };
-  document.addEventListener('pointerup', release); document.addEventListener('pointercancel', release);
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture', 'touchend', 'touchcancel', 'mouseup', 'contextmenu', 'dragstart']) document.addEventListener(ev, e => { if (hold && (ev === 'contextmenu' || ev === 'dragstart')) e.preventDefault(); stopHold(); }, true);
+  document.addEventListener('pointerout', e => { if (hold && e.target.closest?.('[data-step]') && !e.target.contains(e.relatedTarget)) stopHold(); }, true);
+  addEventListener('blur', stopHold); document.addEventListener('visibilitychange', stopHold);
   addEventListener('resize', () => { document.body.classList.toggle('panel', isDesk() && main.isOpen); updateInset(); renderSel(); });
 }
 

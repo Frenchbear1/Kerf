@@ -14,6 +14,15 @@ export const G = { dirty: true };
 
 /* ---------------- part math ---------------- */
 export function partQuat(p) { return new THREE.Quaternion().setFromEuler(new THREE.Euler(p.rot[0] * D2R, p.rot[1] * D2R, p.rot[2] * D2R, 'XYZ')); }
+const Yax = new THREE.Vector3(0, 1, 0);
+const qDeg = r => new THREE.Quaternion().setFromEuler(new THREE.Euler(r[0] * D2R, r[1] * D2R, r[2] * D2R, 'XYZ'));
+const toDeg = q => { const e = new THREE.Euler().setFromQuaternion(q, 'XYZ'); return [e.x, e.y, e.z].map(v => { let d = Math.round(v / D2R * 1000) / 1000; if (Math.abs(d) < 1e-6) d = 0; return d; }); };
+const BASE_ROT = { flat: [0, 0, 0], edge: [90, 0, 0], upright: [0, 0, 90] };
+// orientation presets: yaw ("turn") is applied in world space after the base pose
+export function presetRot(orient, turn = 0) { return toDeg(new THREE.Quaternion().setFromAxisAngle(Yax, (+turn || 0) * D2R).multiply(qDeg(BASE_ROT[orient] || BASE_ROT.flat))); }
+export function orientOf(rot) { const q = qDeg(rot); for (const o of ['flat', 'edge', 'upright']) for (const t of [0, 90, 180, 270]) if (qDeg(presetRot(o, t)).angleTo(q) < .01) return { orient: o, turn: t }; return null; }
+export function yawRot(rot, deg) { return toDeg(new THREE.Quaternion().setFromAxisAngle(Yax, deg * D2R).multiply(qDeg(rot))); }
+export function worldSize(p) { const q = qDeg(p.rot); const ax = [new THREE.Vector3(p.l, 0, 0), new THREE.Vector3(0, p.t, 0), new THREE.Vector3(0, 0, p.w)].map(v => v.applyQuaternion(q)); return [0, 1, 2].map(i => Math.round(ax.reduce((a, v) => a + Math.abs(v.getComponent(i)), 0) * 10000) / 10000); }
 export function partMatrix(p) { return new THREE.Matrix4().compose(new THREE.Vector3(...p.pos), partQuat(p), new THREE.Vector3(1, 1, 1)); }
 export function localToWorld(p, v) { return new THREE.Vector3(v[0] - p.l / 2, v[1] - p.t / 2, v[2] - p.w / 2).applyMatrix4(partMatrix(p)); }
 export function faceInfo(p, face) {
@@ -264,7 +273,7 @@ export function initScene(container, cb) {
   const ro = new ResizeObserver(() => resize()); ro.observe(container); resize();
   bindPointer();
   G.inset = { x: 0, y: 0, tx: 0, ty: 0 };
-  (function loop() { requestAnimationFrame(loop); const I = G.inset; if (Math.abs(I.x - I.tx) > .5 || Math.abs(I.y - I.ty) > .5) { I.x += (I.tx - I.x) * .2; I.y += (I.ty - I.y) * .2; applyInset(); G.dirty = true; } const ch = controls.update(); if (ch || G.dirty) { renderer.render(scene, cam); G.dirty = false; updateLabels(); } })();
+  (function loop() { requestAnimationFrame(loop); const I = G.inset; if (Math.abs(I.x - I.tx) > .5 || Math.abs(I.y - I.ty) > .5) { I.x += (I.tx - I.x) * .2; I.y += (I.ty - I.y) * .2; applyInset(); G.dirty = true; } const ch = controls.update(); if (ch || G.dirty) { const dist = cam.position.distanceTo(controls.target); const nr = Math.min(Math.max(dist / 150, .02), 20); if (Math.abs(nr - cam.near) > nr * .2) { cam.near = nr; cam.far = Math.max(600, dist * 25); cam.updateProjectionMatrix(); } renderer.render(scene, cam); G.dirty = false; updateLabels(); } })();
 }
 function resize() { const { renderer, cam, container } = G; const w = container.clientWidth, h = container.clientHeight; renderer.setSize(w, h, false); renderer.domElement.style.width = w + 'px'; renderer.domElement.style.height = h + 'px'; cam.aspect = w / Math.max(h, 1); applyInset(); G.dirty = true; }
 function applyInset() { const { cam, container } = G; const w = container.clientWidth, h = container.clientHeight; const I = G.inset || { x: 0, y: 0 }; if (Math.abs(I.x) < .5 && Math.abs(I.y) < .5) cam.clearViewOffset(); else cam.setViewOffset(w, h, I.x, I.y, w, h); cam.updateProjectionMatrix(); }
@@ -279,7 +288,7 @@ export function sync(proj, ui) {
   for (const p of proj.parts) {
     const { geo, edges } = partGeometry(p);
     const sel = ui.sel?.kind === 'part' && ui.sel.id === p.id;
-    const mat = new THREE.MeshStandardMaterial({ map: woodTex(p.mat || 'spf'), roughness: .8, metalness: 0, transparent: !!ui.xray, opacity: ui.xray ? .32 : 1, depthWrite: !ui.xray, side: THREE.FrontSide });
+    const mat = new THREE.MeshStandardMaterial({ map: woodTex(p.mat || 'spf'), roughness: .8, metalness: 0, transparent: !!ui.xray, opacity: ui.xray ? .32 : 1, depthWrite: !ui.xray, side: THREE.FrontSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 + (proj.parts.indexOf(p) % 6) });
     if (sel) { mat.emissive = ACC.clone(); mat.emissiveIntensity = .16; }
     const mesh = new THREE.Mesh(geo, mat); mesh.castShadow = !ui.xray; mesh.receiveShadow = true;
     mesh.userData = { kind: 'part', id: p.id };
@@ -364,9 +373,9 @@ function bindPointer() {
     const h = pick(e); const sel = G.cb.getSel();
     if (h && sel && h.kind === sel.kind && h.id === sel.id) {
       const y = h.point.y; drag = { kind: h.kind, id: h.id, obj: h.obj, plane: new THREE.Plane(new THREE.Vector3(0, 1, 0), -y), start: h.obj.position.clone(), grab: h.point.clone(), moved: false, pid: e.pointerId };
-      G.controls.enabled = false; el.setPointerCapture(e.pointerId);
+      G.controls.enabled = false; el.setPointerCapture(e.pointerId); e.stopImmediatePropagation();
     }
-  });
+  }, { capture: true });
   el.addEventListener('pointermove', e => {
     if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, e);
     if (!drag || e.pointerId !== drag.pid) return;
@@ -392,6 +401,7 @@ function bindPointer() {
       }
       drag.obj.position.y += top - me2.min.y;
     }
+    if (drag.kind === 'part') resolveMesh(drag.obj);
     G.dirty = true; G.cb.dragging(drag.obj.position);
   });
   const up = e => {
@@ -410,6 +420,31 @@ function bindPointer() {
   function cancelDrag() { drag.obj.position.copy(drag.start); G.controls.enabled = true; drag = null; G.dirty = true; }
   el.addEventListener('pointerup', up); el.addEventListener('pointercancel', e => { ptrs.delete(e.pointerId); if (drag) cancelDrag(); down = null; });
 }
+/* ---------------- collisions: real boards can't pass through each other ---------------- */
+function meshBox(m) { m.updateMatrixWorld(true); return m.geometry.boundingBox.clone().applyMatrix4(m.matrixWorld); }
+function pen(a, b) { return [0, 1, 2].map(i => Math.min(a.max.getComponent(i), b.max.getComponent(i)) - Math.max(a.min.getComponent(i), b.min.getComponent(i))); }
+function resolveMesh(mesh) {
+  for (let it = 0; it < 8; it++) {
+    let moved = false;
+    for (const c of G.parts.children) {
+      if (c === mesh) continue; const a = meshBox(mesh), b = meshBox(c); const p = pen(a, b);
+      if (p.some(v => v <= .005)) continue;
+      const ca = a.getCenter(new THREE.Vector3()), cb = b.getCenter(new THREE.Vector3());
+      let ax = [0, 1, 2].sort((i, j) => p[i] - p[j])[0];
+      let dir = ca.getComponent(ax) >= cb.getComponent(ax) ? 1 : -1;
+      if (ax === 1 && dir < 0 && a.min.y - p[1] < -1e-3) { ax = p[0] <= p[2] ? 0 : 2; dir = ca.getComponent(ax) >= cb.getComponent(ax) ? 1 : -1; }
+      mesh.position.setComponent(ax, mesh.position.getComponent(ax) + dir * (p[ax] + 1e-4)); moved = true;
+    }
+    if (!moved) break;
+  }
+  mesh.updateMatrixWorld(true);
+}
+export function overlaps() {
+  const out = [], ms = G.parts.children;
+  for (let i = 0; i < ms.length; i++) for (let j = i + 1; j < ms.length; j++) { const p = pen(meshBox(ms[i]), meshBox(ms[j])); if (p.every(v => v > .02)) out.push({ a: ms[i].userData.id, b: ms[j].userData.id, depth: Math.min(...p) }); }
+  return out;
+}
+export function separate(id) { const m = G.parts.children.find(c => c.userData.id === id); if (!m) return null; resolveMesh(m); const b = meshBox(m); if (b.min.y < 0) m.position.y -= b.min.y; return [m.position.x, m.position.y, m.position.z].map(v => Math.round(v * 10000) / 10000); }
 function measureTap(e) {
   const h = pick(e); let pt;
   if (h) pt = h.point; else { setNdc(e); pt = new THREE.Vector3(); if (!ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), pt)) return; }
